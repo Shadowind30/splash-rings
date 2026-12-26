@@ -5,12 +5,15 @@ and drop all 8 onto the two arrow pegs.
 
 ## Play
 
-Open `index.html` in any modern browser. No build step and no dependencies.
+https://shadowind30.github.io/splash-rings/
+
+Or open `index.html` in any modern browser. No build step and no dependencies.
 
 | Action | Touch | Keyboard |
 | --- | --- | --- |
 | Pump left / right | round buttons | `A` / `L` |
 | Tilt the water | ◀ ▶, or tilt the phone | arrow keys |
 | Restart | ↻ | `R` |
+| Fullscreen | ⛶ | |
 
 Your best time is saved in the browser.
