@@ -92,6 +92,7 @@ function reset() {
   bubbles = [];
   power = [0, 0];
   tiltKeys = [false, false];
+  surface = {angle: 0, speed: 0, depth: -H / 2 + AIR / W, target: 0};
   tilt = 0; pumps = 0; time = 0; started = false; won = false;
   $('win').classList.remove('show');
 }
@@ -266,6 +267,8 @@ function step(dt) {
   const jx = -shake.x * 45, jy = -shake.y * 45;
   shake = {x: shake.x * Math.exp(-10 * dt), y: shake.y * Math.exp(-10 * dt)};
 
+  moveSurface(dt);
+
   for (const r of rings) {
     const [fx, fy] = flow(r.x, r.y);
     const wob = Math.sin(clock * 2.3 + r.phase) * 7;
@@ -290,6 +293,15 @@ function step(dt) {
     if (r.x > W - R) { r.x = W - R; r.vx = -Math.abs(r.vx) * .3; }
     if (r.y < R) { r.y = R; r.vy = Math.abs(r.vy) * .2; }
     if (r.y > FLOOR) { r.y = FLOOR; r.vy = Math.min(0, r.vy); r.vx *= Math.exp(-5 * dt); }
+
+    const dry = R * .6 - under(r.x, r.y);
+    if (dry > 0 && r.peg < 0) {
+      const nx = Math.sin(surface.angle), ny = Math.cos(surface.angle);
+      const push = dry * Math.min(1, 12 * dt);
+      r.x += nx * push; r.y += ny * push;
+      const rising = r.vx * nx + r.vy * ny;
+      if (rising < 0) { r.vx -= nx * rising * .8; r.vy -= ny * rising * .8; }
+    }
 
     if (r.peg >= 0) {
       if (r.y < TIP - 8) r.peg = -1;               // washed off the top
@@ -336,7 +348,7 @@ function step(dt) {
     b.y -= b.v * dt; b.life -= dt;
     b.x += Math.sin(clock * 9 + b.r * 7) * 18 * dt;
   }
-  bubbles = bubbles.filter(b => b.life > 0 && b.y > 0);
+  bubbles = bubbles.filter(b => b.life > 0 && b.y > 0 && under(b.x, b.y) > 0);
 
   if (!won && rings.every(r => r.peg >= 0 && r.y > TIP + 4) && stir < .15) win();
 }
@@ -349,6 +361,60 @@ function win() {
   try { if (isBest) localStorage.setItem('splash-rings:best', time.toFixed(1)); } catch {}
   $('result').textContent = `${time.toFixed(1)}s · ${pumps} pumps` + (isBest ? ' · new best!' : ` · best ${best}s`);
   $('win').classList.add('show');
+}
+
+/* ---------- water surface ---------- */
+const AIR = .12 * W * H;                    // the trapped air never changes size
+// angle: 0 = level, positive = water has swung toward the right; depth: surface distance from the middle
+let surface = {angle: 0, speed: 0, depth: 0, target: 0};
+
+function airArea(nx, ny, depth) {
+  const box = [[-W / 2, -H / 2], [W / 2, -H / 2], [W / 2, H / 2], [-W / 2, H / 2]];
+  const cut = [];
+  box.forEach((a, i) => {
+    const b = box[(i + 1) % 4];
+    const da = a[0] * nx + a[1] * ny - depth, db = b[0] * nx + b[1] * ny - depth;
+    if (da <= 0) cut.push(a);
+    if (da * db < 0) cut.push([a[0] + (b[0] - a[0]) * da / (da - db), a[1] + (b[1] - a[1]) * da / (da - db)]);
+  });
+  return Math.abs(cut.reduce((sum, a, i) => {
+    const b = cut[(i + 1) % cut.length];
+    return sum + a[0] * b[1] - b[0] * a[1];
+  }, 0)) / 2;
+}
+
+function moveSurface(dt) {
+  const gx = gravity.x + tilt * .45, gy = gravity.y;
+  // lying flat there is no clear "down", so the water stays where it was
+  if (Math.hypot(gx, gy) > .25) surface.target = Math.atan2(gx, gy);
+  const off = Math.atan2(Math.sin(surface.target - surface.angle), Math.cos(surface.target - surface.angle));
+  surface.speed += (off * 70 - surface.speed * 4.5 - shake.x * 3) * dt;
+  surface.angle += surface.speed * dt;
+  const nx = Math.sin(surface.angle), ny = Math.cos(surface.angle);
+  let low = -240, high = 240;
+  for (let i = 0; i < 18; i++) {
+    const mid = (low + high) / 2;
+    if (airArea(nx, ny, mid) < AIR) low = mid; else high = mid;
+  }
+  surface.depth = low;
+}
+
+// how far a point is under the surface (negative = in the air)
+const under = (x, y) => (x - W / 2) * Math.sin(surface.angle) + (y - H / 2) * Math.cos(surface.angle) - surface.depth;
+
+function drawSurface() {
+  const nx = Math.sin(surface.angle), ny = Math.cos(surface.angle);
+  const swell = 1.5 + Math.min(7, Math.abs(surface.speed) * 2.5 + (power[0] + power[1]) * 4);
+  const edge = [];
+  for (let u = -260; u <= 260; u += 8) {
+    const d = surface.depth + Math.sin(u / 19 + clock * 5) * swell * .7 + Math.sin(u / 11 - clock * 3.4) * swell * .3;
+    edge.push([W / 2 + nx * d + ny * u, H / 2 + ny * d - nx * u]);
+  }
+  const far = ([x, y]) => [x - nx * 520, y - ny * 520];
+  poly([...edge, far(edge[edge.length - 1]), far(edge[0])], '#eefbffb0');
+  g.beginPath();
+  edge.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.strokeStyle = '#fff'; g.lineWidth = 2.5; g.stroke();
 }
 
 /* ---------- drawing ---------- */
@@ -376,9 +442,6 @@ function scene() {
   sea.addColorStop(0, '#bdeeff'); sea.addColorStop(.17, '#6fd0f5'); sea.addColorStop(1, '#1473bd');
   g.fillStyle = sea; g.fillRect(0, 0, W, H);
   for (const [x, y] of [[55, 20], [78, 24], [262, 16], [285, 22]]) ellipse(x, y, 24, 10, '#fff');
-  g.strokeStyle = '#fff9'; g.lineWidth = 2; g.beginPath();
-  for (let x = 0; x <= W; x += 6) g.lineTo(x, 44 + Math.sin(x / 17 + clock * 1.6) * 3);
-  g.stroke();
   fish(300 + Math.sin(clock * .5) * 18, 82, -1.5, '#ff9f4a');
   fish(52 + Math.sin(clock * .4 + 2) * 20, 108, 1.1, '#ffe15a');
   fish(180 + Math.sin(clock * .7) * 30, 62, Math.cos(clock * .7) > 0 ? .7 : -.7, '#c9f27b');
@@ -431,6 +494,7 @@ function draw() {
   arrows();
   on.forEach(r => threaded(r, true));
   rings.filter(r => r.peg < 0).forEach(loose);
+  drawSurface();
   for (const b of bubbles) ellipse(b.x, b.y, b.r, b.r, '#fffa', 0, Math.PI * 2, 1.2);
   poly([[12, 0], [52, 0], [0, 90], [0, 38]], '#ffffff20'); // glass glare
   $('info').textContent = `${on.length} / ${COUNT} rings · ${time.toFixed(0)}s · ${pumps} pumps`;
