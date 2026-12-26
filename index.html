@@ -25,7 +25,6 @@
   #pad{grid-area:pad;display:flex;gap:6px;justify-self:start}
   #menu{grid-area:menu;display:flex;gap:6px;justify-self:end}
   .small{min-width:44px;height:46px;border-radius:14px;font-size:18px;padding:0 10px}
-  #motion[aria-pressed="true"]{background:#ffe27a;box-shadow:0 5px 0 #d4ac2b,inset 0 2px 0 #fff8}
   #win{position:absolute;inset:0;display:none;flex-direction:column;gap:10px;align-items:center;justify-content:center;background:#0b3550cc;color:#fff;text-align:center}
   #win.show{display:flex}
   #win b{font-size:30px}
@@ -55,7 +54,7 @@
   <button class="pump" id="pumpL">PUMP<br>LEFT</button>
   <button class="pump" id="pumpR">PUMP<br>RIGHT</button>
   <div id="pad">
-    <button class="small" id="motion" aria-label="Motion controls" aria-pressed="false">📱 Motion</button>
+    <button class="small" id="motion" aria-label="Motion controls">📱 Motion</button>
   </div>
   <div id="menu">
     <button class="small" id="sound" aria-label="Sound on or off">🔊</button>
@@ -83,7 +82,6 @@ let muted = false;
 let swirls = [];                       // eddies left behind by each pump
 let lean = [0, 0];                     // no two squirts go quite the same way
 const rand = (a, b) => a + Math.random() * (b - a);
-let motion = false;
 let gravity = {x: 0, y: 1};           // which way is down, in screen terms
 let shake = {x: 0, y: 0};             // latest jolt of the phone, in screen terms
 
@@ -178,7 +176,11 @@ function toScreen(x, y) {
 // Orientation angles give gravity with the same signs on every platform.
 function onOrientation(e) {
   if (e.beta === null || e.gamma === null) return;
-  sensorSeen = true;
+  if (!sensorSeen) {                   // it works: the button is no longer needed
+    sensorSeen = true;
+    $('motion').hidden = true;
+    lockRotation();
+  }
   const beta = e.beta * Math.PI / 180, gamma = e.gamma * Math.PI / 180;
   const v = toScreen(Math.cos(beta) * Math.sin(gamma), -Math.sin(beta));
   // full weight from about 45 degrees; near flat on a table the rings barely sink
@@ -194,40 +196,40 @@ function onMotion(e) {
   const v = toScreen(a.x * sign, a.y * sign);
   if (Math.hypot(v.x, v.y) > .8) { shake = v; started = true; }
 }
-let sensorSeen = false, sensorWait;
-async function setMotion(on) {
-  clearTimeout(sensorWait);
-  let answers = [];
-  if (on) {
-    // Both requests must start during the tap itself, so don't await between them.
-    const asks = [window.DeviceOrientationEvent, window.DeviceMotionEvent].map(E =>
-      E && E.requestPermission ? E.requestPermission().catch(err => err.name) : Promise.resolve(E ? 'no prompt' : 'missing'));
-    answers = await Promise.all(asks);
-    sensorSeen = false;
-    // Whatever the browser answered, the proof is whether readings actually arrive.
-    sensorWait = setTimeout(() => {
-      if (sensorSeen) return;
-      setMotion(false);
-      const why = answers.some(a => ['denied', 'prompt', 'NotAllowedError'].includes(a))
-        ? 'The browser blocked motion access. In Chrome: tap ⋮ → Settings → Site settings → Motion sensors and allow them, then reload.'
-        : !window.isSecureContext ? 'Open the game from its https:// address.'
-        : 'No sensor readings arrived. Open the game directly in Chrome or Safari, not inside another app.';
-      alert(`${why}\n\n(details: ${answers.join(', ')})`);
-    }, 1500);
-  }
-  motion = on;
-  $('motion').setAttribute('aria-pressed', on);
-  const method = on ? 'addEventListener' : 'removeEventListener';
-  window[method]('deviceorientation', onOrientation);
-  window[method]('devicemotion', onMotion);
-  if (!on) { gravity = {x: 0, y: 1}; shake = {x: 0, y: 0}; }
-  // keep the page from rotating while you turn the phone (works in fullscreen on Android)
-  try {
-    if (on) screen.orientation.lock(screen.orientation.type).catch(() => {});
-    else screen.orientation.unlock();
-  } catch {}
+let sensorSeen = false;
+// Keep the page from rotating while you turn the phone (browsers only allow this in fullscreen).
+function lockRotation() {
+  if (!sensorSeen || !document.fullscreenElement) return;
+  try { screen.orientation.lock(screen.orientation.type).catch(() => {}); } catch {}
 }
-$('motion').onclick = () => setMotion(!motion);
+addEventListener('fullscreenchange', lockRotation);
+
+function listenSensors() {
+  addEventListener('deviceorientation', onOrientation);
+  addEventListener('devicemotion', onMotion);
+}
+// quiet: the automatic attempt, which never interrupts with an error message
+async function enableMotion(quiet) {
+  // Both requests must start during the tap itself, so don't await between them.
+  const asks = [window.DeviceOrientationEvent, window.DeviceMotionEvent].map(E =>
+    E && E.requestPermission ? E.requestPermission().catch(err => err.name) : Promise.resolve(E ? 'no prompt' : 'missing'));
+  const answers = await Promise.all(asks);
+  listenSensors();
+  if (quiet) return;
+  // Whatever the browser answered, the proof is whether readings actually arrive.
+  setTimeout(() => {
+    if (sensorSeen) return;
+    const why = answers.some(a => ['denied', 'prompt', 'NotAllowedError'].includes(a))
+      ? 'The browser blocked motion access. In Chrome: tap ⋮ → Settings → Site settings → Motion sensors and allow them, then reload.'
+      : !window.isSecureContext ? 'Open the game from its https:// address.'
+      : 'No sensor readings arrived. Open the game directly in Chrome or Safari, not inside another app.';
+    alert(`${why}\n\n(details: ${answers.join(', ')})`);
+  }, 1500);
+}
+$('motion').onclick = () => enableMotion(false);
+// Start straight away where the browser allows it, and otherwise ask on the first tap.
+listenSensors();
+addEventListener('click', e => { if (!sensorSeen && !e.target.closest('#motion')) enableMotion(true); }, {once: true, capture: true});
 
 // iPhone Safari has no page fullscreen; there, adding to the Home Screen does the same job.
 const root = document.documentElement;
