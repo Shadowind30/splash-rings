@@ -166,6 +166,7 @@ function toScreen(x, y) {
 // Orientation angles give gravity with the same signs on every platform.
 function onOrientation(e) {
   if (e.beta === null || e.gamma === null) return;
+  sensorSeen = true;
   const beta = e.beta * Math.PI / 180, gamma = e.gamma * Math.PI / 180;
   const v = toScreen(Math.cos(beta) * Math.sin(gamma), -Math.sin(beta));
   // full weight from about 45 degrees; near flat on a table the rings barely sink
@@ -181,18 +182,26 @@ function onMotion(e) {
   const v = toScreen(a.x * sign, a.y * sign);
   if (Math.hypot(v.x, v.y) > 1.5) { shake = v; started = true; }
 }
+let sensorSeen = false, sensorWait;
 async function setMotion(on) {
+  clearTimeout(sensorWait);
+  let answers = [];
   if (on) {
-    try {
-      // iOS only allows these from a tap
-      for (const E of [window.DeviceOrientationEvent, window.DeviceMotionEvent]) {
-        if (!E) throw new Error('unsupported');
-        if (E.requestPermission && await E.requestPermission() !== 'granted') throw new Error('denied');
-      }
-    } catch {
-      alert('Motion sensors are not available, or access was not allowed.');
-      return;
-    }
+    // Both requests must start during the tap itself, so don't await between them.
+    const asks = [window.DeviceOrientationEvent, window.DeviceMotionEvent].map(E =>
+      E && E.requestPermission ? E.requestPermission().catch(err => err.name) : Promise.resolve(E ? 'no prompt' : 'missing'));
+    answers = await Promise.all(asks);
+    sensorSeen = false;
+    // Whatever the browser answered, the proof is whether readings actually arrive.
+    sensorWait = setTimeout(() => {
+      if (sensorSeen) return;
+      setMotion(false);
+      const why = answers.some(a => ['denied', 'prompt', 'NotAllowedError'].includes(a))
+        ? 'The browser blocked motion access. In Chrome: tap ⋮ → Settings → Site settings → Motion sensors and allow them, then reload.'
+        : !window.isSecureContext ? 'Open the game from its https:// address.'
+        : 'No sensor readings arrived. Open the game directly in Chrome or Safari, not inside another app.';
+      alert(`${why}\n\n(details: ${answers.join(', ')})`);
+    }, 1500);
   }
   motion = on;
   $('motion').setAttribute('aria-pressed', on);
