@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Splash Rings</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:#152a35;font-family:system-ui,sans-serif;touch-action:none}
+  body{display:flex;align-items:center;justify-content:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  #toy{display:grid;gap:12px;padding:16px;width:min(96vw,430px);background:linear-gradient(160deg,#ffb3dc,#f786c4);border-radius:36px;
+    box-shadow:0 10px 0 #c45c97,0 18px 36px #0008,inset 0 3px 0 #fff8;
+    grid-template-columns:1fr 1fr;grid-template-areas:"screen screen" "title title" "info info" "pumpL pumpR" "pad menu"}
+  #screen{grid-area:screen;position:relative;aspect-ratio:4/3;background:#fff6;border:7px solid #e96bb0;border-radius:14px;overflow:hidden}
+  canvas{display:block;width:100%;height:100%}
+  h1{grid-area:title;text-align:center;font-size:24px;font-style:italic;font-weight:900;letter-spacing:2px;color:#2b1630}
+  #info{grid-area:info;text-align:center;font-weight:700;color:#5d1f48;font-size:14px}
+  button{font:inherit;font-weight:800;border:0;cursor:pointer;touch-action:none;color:#3d2a63;background:#c3b8f5;box-shadow:0 5px 0 #8d7fd0,inset 0 2px 0 #fff8}
+  button.down,button:active{transform:translateY(4px);box-shadow:0 1px 0 #8d7fd0}
+  .pump{width:104px;height:104px;border-radius:50%;font-size:15px}
+  #pumpL{grid-area:pumpL;justify-self:start}
+  #pumpR{grid-area:pumpR;justify-self:end}
+  #pad{grid-area:pad;display:flex;gap:8px;justify-self:start}
+  #menu{grid-area:menu;display:flex;gap:8px;justify-self:end}
+  .small{min-width:52px;height:46px;border-radius:14px;font-size:18px;padding:0 10px}
+  #win{position:absolute;inset:0;display:none;flex-direction:column;gap:10px;align-items:center;justify-content:center;background:#0b3550cc;color:#fff;text-align:center}
+  #win.show{display:flex}
+  #win b{font-size:30px}
+  #win button{padding:12px 22px;border-radius:16px}
+  @media (orientation:landscape){
+    #toy{width:min(98vw,160vh);grid-template-columns:112px 1fr 112px;gap:8px 12px;padding:10px 16px;
+      grid-template-areas:"pumpL screen pumpR" "pumpL screen pumpR" "pad title menu" "pad info menu";align-items:center;justify-items:center}
+    #screen{width:100%;max-width:calc((100vh - 110px)*4/3)}
+    #pumpL,#pumpR{justify-self:center}
+    #pad,#menu{justify-self:center}
+    .small{min-width:44px;padding:0 6px}
+    h1{font-size:18px}
+  }
+</style>
+</head>
+<body>
+<main id="toy">
+  <div id="screen">
+    <canvas id="c" aria-label="Water tank with rings and two arrow pegs"></canvas>
+    <div id="win"><b>All rings on!</b><span id="result"></span><button id="again">Play again</button></div>
+  </div>
+  <h1>SPLASH RINGS</h1>
+  <p id="info"></p>
+  <button class="pump" id="pumpL">PUMP<br>LEFT</button>
+  <button class="pump" id="pumpR">PUMP<br>RIGHT</button>
+  <div id="pad">
+    <button class="small" id="tiltL" aria-label="Tilt left">◀</button>
+    <button class="small" id="tiltR" aria-label="Tilt right">▶</button>
+  </div>
+  <div id="menu">
+    <button class="small" id="sound" aria-label="Sound on or off">🔊</button>
+    <button class="small" id="reset" aria-label="Restart">↻</button>
+  </div>
+</main>
+<script>
+'use strict';
+const W = 360, H = 270, R = 17, FLOOR = 252;
+const TIP = 92, BASE = 196;           // peg tip and the height a threaded ring rests at
+const GAP = 9;                        // vertical space one stacked ring takes
+const PEGS = [132, 228];
+const JETS = [46, 314];
+const COLORS = ['#35b84b', '#ffd93b', '#2f5fd0', '#ff8a3d'];
+const COUNT = 8;
+const WATER = {lift: 700, decay: 2.3, inward: 180, sink: 48, slope: 30};
+
+const canvas = document.getElementById('c');
+const g = canvas.getContext('2d');
+const $ = id => document.getElementById(id);
+
+let rings, bubbles, power, tilt, tiltKeys, sensorTilt = 0, pumps, time, started, won, clock = 0;
+let muted = false;
+
+function reset() {
+  rings = Array.from({length: COUNT}, (_, i) => ({
+    x: 34 + i * (292 / (COUNT - 1)), y: FLOOR - (i % 2) * 6, vx: 0, vy: 0,
+    color: COLORS[i % COLORS.length], peg: -1, phase: i * 1.7, spin: 0
+  }));
+  bubbles = [];
+  power = [0, 0];
+  tiltKeys = [false, false];
+  tilt = 0; pumps = 0; time = 0; started = false; won = false;
+  $('win').classList.remove('show');
+}
+
+/* ---------- input ---------- */
+function pump(side) {
+  if (won) return;
+  started = true; pumps++;
+  power[side] = 1;
+  for (let i = 0; i < 14; i++) {
+    bubbles.push({x: JETS[side] + (Math.random() - .5) * 26, y: FLOOR + Math.random() * 10,
+      r: 1.5 + Math.random() * 4, v: 90 + Math.random() * 160, life: .6 + Math.random() * .9});
+  }
+  splashSound();
+}
+
+let audio;
+function splashSound() {
+  if (muted) return;
+  audio ||= new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  const len = audio.sampleRate * .3;
+  const buf = audio.createBuffer(1, len, audio.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audio.createBufferSource(), f = audio.createBiquadFilter(), v = audio.createGain();
+  src.buffer = buf;
+  f.type = 'bandpass';
+  f.frequency.setValueAtTime(350, audio.currentTime);
+  f.frequency.exponentialRampToValueAtTime(1200, audio.currentTime + .3);
+  v.gain.value = .25;
+  src.connect(f).connect(v).connect(audio.destination);
+  src.start();
+}
+
+function hold(el, down, up) {
+  el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add('down'); down(); });
+  const off = () => { el.classList.remove('down'); up && up(); };
+  el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off);
+  // keyboard activation (Enter / Space on a focused button)
+  el.addEventListener('click', e => { if (e.detail === 0) { down(); up && setTimeout(up, 300); } });
+}
+hold($('pumpL'), () => pump(0));
+hold($('pumpR'), () => pump(1));
+hold($('tiltL'), () => { tiltKeys[0] = true; askSensor(); }, () => tiltKeys[0] = false);
+hold($('tiltR'), () => { tiltKeys[1] = true; askSensor(); }, () => tiltKeys[1] = false);
+
+addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'a' || k === 'z') pump(0);
+  if (k === 'l' || k === 'm') pump(1);
+  if (k === 'arrowleft') tiltKeys[0] = true;
+  if (k === 'arrowright') tiltKeys[1] = true;
+  if (k === 'r') reset();
+});
+addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft') tiltKeys[0] = false;
+  if (e.key === 'ArrowRight') tiltKeys[1] = false;
+});
+addEventListener('contextmenu', e => e.preventDefault());
+
+// Tilting the phone also tilts the water (iOS asks for permission on first tilt press).
+let asked = false;
+function listenSensor() {
+  addEventListener('deviceorientation', e => {
+    const angle = (screen.orientation && screen.orientation.angle) || 0;
+    const raw = angle === 90 ? e.beta : angle === 270 ? -e.beta : e.gamma;
+    sensorTilt = Math.max(-1, Math.min(1, (raw || 0) / 30));
+  });
+}
+function askSensor() {
+  if (asked) return;
+  asked = true;
+  const D = window.DeviceOrientationEvent;
+  if (D && D.requestPermission) D.requestPermission().then(s => s === 'granted' && listenSensor()).catch(() => {});
+}
+if (window.DeviceOrientationEvent && !DeviceOrientationEvent.requestPermission) listenSensor();
+
+$('reset').onclick = reset;
+$('again').onclick = reset;
+$('sound').onclick = () => { muted = !muted; $('sound').textContent = muted ? '🔇' : '🔊'; };
+
+/* ---------- physics ---------- */
+// Water velocity at a point: each jet pushes up, then curls toward the middle near the top.
+function flow(x, y) {
+  let fx = 0, fy = 0;
+  for (let s = 0; s < 2; s++) {
+    const p = power[s];
+    if (p < .01) continue;
+    const inward = s === 0 ? 1 : -1;
+    const spread = 40 + (H - y) * .28;
+    const near = Math.exp(-(((x - JETS[s]) / spread) ** 2));
+    const lift = .45 + .55 * Math.max(0, Math.min(1, (y - 30) / 200));
+    fy -= WATER.lift * p * near * lift;
+    fx += inward * 70 * p * near;
+    const top = Math.max(0, 1 - y / 150);
+    const side = Math.exp(-(((x - JETS[s]) / 150) ** 2));
+    fx += inward * WATER.inward * p * top * side;
+  }
+  return [fx, fy];
+}
+
+function step(dt) {
+  clock += dt;
+  if (started && !won) time += dt;
+  power = power.map(p => p * Math.exp(-WATER.decay * dt));
+  const target = Math.max(-1, Math.min(1, tiltKeys[1] - tiltKeys[0] + sensorTilt));
+  tilt += (target - tilt) * Math.min(1, 6 * dt);
+  const stir = Math.max(power[0], power[1]);
+
+  for (const r of rings) {
+    const [fx, fy] = flow(r.x, r.y);
+    const wob = Math.sin(clock * 2.3 + r.phase) * 7;
+    const k = Math.min(1, 4.5 * dt);
+    if (r.peg < 0) {
+      // the tank floor slopes down to the jets, so resting rings slide back within reach
+      const slope = r.y > FLOOR - 4 ? (r.x < W / 2 ? -WATER.slope : WATER.slope) : wob;
+      r.vx += (fx + tilt * 75 + slope - r.vx) * k;
+      r.vy += (fy + WATER.sink - r.vy) * k;
+      r.spin += (Math.abs(r.vx) + Math.abs(r.vy)) * dt * .025;
+    } else {
+      // threaded: the peg holds it sideways, water can still lift it
+      r.vy += (fy * .4 + 55 * (1 - Math.abs(tilt) * .5) - r.vy) * k;
+      r.vx = 0;
+      r.x += (PEGS[r.peg] - r.x) * Math.min(1, 14 * dt);
+    }
+    const oldY = r.y;
+    r.x += r.vx * dt;
+    r.y += r.vy * dt;
+
+    if (r.x < R) { r.x = R; r.vx = Math.abs(r.vx) * .3; }
+    if (r.x > W - R) { r.x = W - R; r.vx = -Math.abs(r.vx) * .3; }
+    if (r.y < R) { r.y = R; r.vy = Math.abs(r.vy) * .2; }
+    if (r.y > FLOOR) { r.y = FLOOR; r.vy = 0; r.vx *= Math.exp(-5 * dt); }
+
+    if (r.peg >= 0) {
+      if (r.y < TIP - 8) r.peg = -1;               // washed off the top
+      else if (r.y > BASE) { r.y = BASE; r.vy = 0; }
+    } else {
+      for (let i = 0; i < 2; i++) {
+        const dx = r.x - PEGS[i];
+        const falling = oldY <= TIP + 6 && r.y >= TIP - 6 && r.vy > 0;
+        if (falling && Math.abs(dx) < R - 2) { r.peg = i; break; }
+        // gentle guide just above the tip so near misses feel fair
+        if (r.vy > 0 && r.y < TIP && r.y > TIP - 34 && Math.abs(dx) < R + 7) r.x -= dx * Math.min(1, 3 * dt);
+        // otherwise the arrow shaft and fletching are solid
+        if (r.y > TIP + 6 && r.y < BASE + 22) {
+          const reach = r.y > BASE - 30 ? 24 : R * .7;
+          if (Math.abs(dx) < reach) { r.x = PEGS[i] + (dx < 0 ? -reach : reach); r.vx *= .4; }
+        }
+      }
+    }
+  }
+
+  // free rings bump each other
+  for (let i = 0; i < rings.length; i++) for (let j = i + 1; j < rings.length; j++) {
+    const a = rings[i], b = rings[j];
+    if (a.peg >= 0 || b.peg >= 0) continue;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+    const min = R * 1.55;
+    if (d >= min) continue;
+    const push = (min - d) / 2 * Math.min(1, 12 * dt + stir);
+    a.x -= dx / d * push; a.y -= dy / d * push;
+    b.x += dx / d * push; b.y += dy / d * push;
+  }
+
+  // stack rings sharing a peg
+  for (let i = 0; i < 2; i++) {
+    const stack = rings.filter(r => r.peg === i).sort((a, b) => b.y - a.y);
+    let floor = BASE;
+    for (const r of stack) {
+      if (r.y > floor) { r.y = floor; r.vy = Math.min(r.vy, 0); }
+      floor = r.y - GAP;
+    }
+  }
+
+  for (const b of bubbles) {
+    b.y -= b.v * dt; b.life -= dt;
+    b.x += Math.sin(clock * 9 + b.r * 7) * 18 * dt;
+  }
+  bubbles = bubbles.filter(b => b.life > 0 && b.y > 0);
+
+  if (!won && rings.every(r => r.peg >= 0 && r.y > TIP + 4) && stir < .15) win();
+}
+
+function win() {
+  won = true;
+  let best = null;
+  try { best = Number(localStorage.getItem('splash-rings:best')) || null; } catch {}
+  const isBest = !best || time < best;
+  try { if (isBest) localStorage.setItem('splash-rings:best', time.toFixed(1)); } catch {}
+  $('result').textContent = `${time.toFixed(1)}s · ${pumps} pumps` + (isBest ? ' · new best!' : ` · best ${best}s`);
+  $('win').classList.add('show');
+}
+
+/* ---------- drawing ---------- */
+function ellipse(x, y, rx, ry, color, a0 = 0, a1 = Math.PI * 2, width = 0) {
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, 0, a0, a1);
+  if (width) { g.strokeStyle = color; g.lineWidth = width; g.stroke(); }
+  else { g.fillStyle = color; g.fill(); }
+}
+function poly(points, color) {
+  g.beginPath();
+  points.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.closePath(); g.fillStyle = color; g.fill();
+}
+
+function fish(x, y, s, color) {
+  const dir = s < 0 ? -1 : 1, z = Math.abs(s);
+  ellipse(x, y, 11 * z, 6 * z, color);
+  poly([[x - 9 * z * dir, y], [x - 18 * z * dir, y - 7 * z], [x - 18 * z * dir, y + 7 * z]], color);
+  ellipse(x + 5 * z * dir, y - 1.5 * z, 1.8 * z, 1.8 * z, '#123');
+}
+
+function scene() {
+  const sea = g.createLinearGradient(0, 0, 0, H);
+  sea.addColorStop(0, '#bdeeff'); sea.addColorStop(.17, '#6fd0f5'); sea.addColorStop(1, '#1473bd');
+  g.fillStyle = sea; g.fillRect(0, 0, W, H);
+  for (const [x, y] of [[55, 20], [78, 24], [262, 16], [285, 22]]) ellipse(x, y, 24, 10, '#fff');
+  g.strokeStyle = '#fff9'; g.lineWidth = 2; g.beginPath();
+  for (let x = 0; x <= W; x += 6) g.lineTo(x, 44 + Math.sin(x / 17 + clock * 1.6) * 3);
+  g.stroke();
+  fish(300 + Math.sin(clock * .5) * 18, 82, -1.5, '#ff9f4a');
+  fish(52 + Math.sin(clock * .4 + 2) * 20, 108, 1.1, '#ffe15a');
+  fish(180 + Math.sin(clock * .7) * 30, 62, Math.cos(clock * .7) > 0 ? .7 : -.7, '#c9f27b');
+  ellipse(70, 278, 150, 40, '#f5d99a'); ellipse(290, 280, 160, 44, '#eecb85');
+  g.lineCap = 'round'; g.strokeStyle = '#2f9e6b'; g.lineWidth = 6;
+  for (const [x, h] of [[14, 70], [28, 46], [344, 60]]) {
+    const s = Math.sin(clock + x) * 6;
+    g.beginPath(); g.moveTo(x, 258); g.quadraticCurveTo(x - s, 258 - h / 2, x + s, 258 - h); g.stroke();
+  }
+  for (let i = 0; i < 5; i++) { // starfish
+    const a = i * Math.PI * .4 - Math.PI / 2;
+    g.strokeStyle = '#ff7a59'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(308, 252); g.lineTo(308 + Math.cos(a) * 12, 252 + Math.sin(a) * 12); g.stroke();
+  }
+  for (const x of JETS) { ellipse(x, 262, 17, 6, '#e96bb0'); ellipse(x, 261, 7, 2.5, '#5d1f48'); }
+}
+
+function arrows() {
+  poly([[PEGS[0], 188], [PEGS[1], 188], [PEGS[1], 204], [PEGS[0], 204]], '#ee4f9d');
+  ellipse(180, 196, 10, 10, '#ff77b8');
+  for (const x of PEGS) {
+    poly([[x, TIP - 8], [x + 6, TIP + 16], [x + 5, 200], [x - 5, 200], [x - 6, TIP + 16]], '#ff66ae');
+    poly([[x, 166], [x + 20, 190], [x + 20, 222], [x, 204], [x - 20, 222], [x - 20, 190]], '#ff66ae');
+    g.strokeStyle = '#c93c82'; g.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      g.beginPath(); g.moveTo(x - 17, 195 + i * 8); g.lineTo(x, 180 + i * 8); g.lineTo(x + 17, 195 + i * 8); g.stroke();
+    }
+    poly([[x - 2, TIP], [x, TIP - 5], [x - 1, 164], [x - 3, 164]], '#fff8');
+  }
+}
+
+// Threaded rings lie flat and are drawn in two halves, so the arrow passes through them.
+function threaded(r, front) {
+  const a0 = front ? 0 : Math.PI, a1 = a0 + Math.PI;
+  ellipse(r.x, r.y, R - 3, 6.5, '#0005', a0, a1, 9);
+  ellipse(r.x, r.y, R - 3, 6.5, r.color, a0, a1, 7);
+}
+function loose(r) {
+  const ry = R * (.45 + .55 * Math.abs(Math.cos(r.spin + r.phase * (r.y < FLOOR - 1))));
+  const flat = r.y >= FLOOR - 1 ? R * .8 : ry;
+  ellipse(r.x, r.y, R - 3.5, Math.max(4, flat - 3.5), '#0005', 0, Math.PI * 2, 9);
+  ellipse(r.x, r.y, R - 3.5, Math.max(4, flat - 3.5), r.color, 0, Math.PI * 2, 7);
+  ellipse(r.x - 2, r.y - 2, R - 5, Math.max(3, flat - 5), '#fff9', Math.PI * 1.05, Math.PI * 1.45, 2);
+}
+
+function draw() {
+  scene();
+  const on = rings.filter(r => r.peg >= 0).sort((a, b) => b.y - a.y);
+  on.forEach(r => threaded(r, false));
+  arrows();
+  on.forEach(r => threaded(r, true));
+  rings.filter(r => r.peg < 0).forEach(loose);
+  for (const b of bubbles) ellipse(b.x, b.y, b.r, b.r, '#fffa', 0, Math.PI * 2, 1.2);
+  poly([[12, 0], [52, 0], [0, 90], [0, 38]], '#ffffff20'); // glass glare
+  $('info').textContent = `${on.length} / ${COUNT} rings · ${time.toFixed(0)}s · ${pumps} pumps`;
+}
+
+/* ---------- loop ---------- */
+function resize() {
+  const box = canvas.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio || 1, 3);
+  canvas.width = Math.round(box.width * dpr);
+  canvas.height = Math.round(box.height * dpr);
+  g.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+}
+new ResizeObserver(resize).observe(canvas);
+
+let last = 0, acc = 0;
+function frame(t) {
+  acc += Math.min(.1, (t - last) / 1000 || 0);
+  last = t;
+  while (acc >= 1 / 120) { step(1 / 120); acc -= 1 / 120; }
+  draw();
+  requestAnimationFrame(frame);
+}
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
