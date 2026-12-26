@@ -12,7 +12,8 @@ Or open `index.html` in any modern browser. No build step and no dependencies.
 | Action | Touch | Keyboard |
 | --- | --- | --- |
 | Pump left / right | round buttons | `A` / `L` |
-| Tilt the water | ◀ ▶, or tilt the phone | arrow keys |
+| Tilt the water | motion mode | arrow keys |
+| Motion mode: tilt, turn and shake the phone | 📱 | |
 | Restart | ↻ | `R` |
 | Fullscreen | ⛶ | |
 

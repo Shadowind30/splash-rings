@@ -22,9 +22,10 @@
   .pump{width:104px;height:104px;border-radius:50%;font-size:15px}
   #pumpL{grid-area:pumpL;justify-self:start}
   #pumpR{grid-area:pumpR;justify-self:end}
-  #pad{grid-area:pad;display:flex;gap:8px;justify-self:start}
-  #menu{grid-area:menu;display:flex;gap:8px;justify-self:end}
-  .small{min-width:48px;height:46px;border-radius:14px;font-size:18px;padding:0 10px}
+  #pad{grid-area:pad;display:flex;gap:6px;justify-self:start}
+  #menu{grid-area:menu;display:flex;gap:6px;justify-self:end}
+  .small{min-width:44px;height:46px;border-radius:14px;font-size:18px;padding:0 10px}
+  #motion[aria-pressed="true"]{background:#ffe27a;box-shadow:0 5px 0 #d4ac2b,inset 0 2px 0 #fff8}
   #win{position:absolute;inset:0;display:none;flex-direction:column;gap:10px;align-items:center;justify-content:center;background:#0b3550cc;color:#fff;text-align:center}
   #win.show{display:flex}
   #win b{font-size:30px}
@@ -54,8 +55,7 @@
   <button class="pump" id="pumpL">PUMP<br>LEFT</button>
   <button class="pump" id="pumpR">PUMP<br>RIGHT</button>
   <div id="pad">
-    <button class="small" id="tiltL" aria-label="Tilt left">◀</button>
-    <button class="small" id="tiltR" aria-label="Tilt right">▶</button>
+    <button class="small" id="motion" aria-label="Motion controls" aria-pressed="false">📱 Motion</button>
   </div>
   <div id="menu">
     <button class="small" id="sound" aria-label="Sound on or off">🔊</button>
@@ -78,8 +78,11 @@ const canvas = document.getElementById('c');
 const g = canvas.getContext('2d');
 const $ = id => document.getElementById(id);
 
-let rings, bubbles, power, tilt, tiltKeys, sensorTilt = 0, pumps, time, started, won, clock = 0;
+let rings, bubbles, power, tilt, tiltKeys, pumps, time, started, won, clock = 0;
 let muted = false;
+let motion = false;
+let gravity = {x: 0, y: 1};           // which way is down, in screen terms
+let shake = {x: 0, y: 0};             // latest jolt of the phone, in screen terms
 
 function reset() {
   rings = Array.from({length: COUNT}, (_, i) => ({
@@ -134,8 +137,6 @@ function hold(el, down, up) {
 }
 hold($('pumpL'), () => pump(0));
 hold($('pumpR'), () => pump(1));
-hold($('tiltL'), () => { tiltKeys[0] = true; askSensor(); }, () => tiltKeys[0] = false);
-hold($('tiltR'), () => { tiltKeys[1] = true; askSensor(); }, () => tiltKeys[1] = false);
 
 addEventListener('keydown', e => {
   if (e.repeat) return;
@@ -152,22 +153,60 @@ addEventListener('keyup', e => {
 });
 addEventListener('contextmenu', e => e.preventDefault());
 
-// Tilting the phone also tilts the water (iOS asks for permission on first tilt press).
-let asked = false;
-function listenSensor() {
-  addEventListener('deviceorientation', e => {
-    const angle = (screen.orientation && screen.orientation.angle) || 0;
-    const raw = angle === 90 ? e.beta : angle === 270 ? -e.beta : e.gamma;
-    sensorTilt = Math.max(-1, Math.min(1, (raw || 0) / 30));
-  });
+/* ---------- motion sensors ---------- */
+const screenAngle = () => (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+// Device axes (x right, y up) to screen axes (x right, y down), whatever way the page is rotated.
+function toScreen(x, y) {
+  const a = (screenAngle() + 360) % 360;
+  if (a === 90) return {x: -y, y: -x};
+  if (a === 180) return {x: -x, y};
+  if (a === 270) return {x: y, y: x};
+  return {x, y: -y};
 }
-function askSensor() {
-  if (asked) return;
-  asked = true;
-  const D = window.DeviceOrientationEvent;
-  if (D && D.requestPermission) D.requestPermission().then(s => s === 'granted' && listenSensor()).catch(() => {});
+// Orientation angles give gravity with the same signs on every platform.
+function onOrientation(e) {
+  if (e.beta === null || e.gamma === null) return;
+  const beta = e.beta * Math.PI / 180, gamma = e.gamma * Math.PI / 180;
+  const v = toScreen(Math.cos(beta) * Math.sin(gamma), -Math.sin(beta));
+  // full weight from about 45 degrees; near flat on a table the rings barely sink
+  const boost = Math.min(1.4, 1 / (Math.hypot(v.x, v.y) || 1));
+  gravity = {x: v.x * boost, y: v.y * boost};
 }
-if (window.DeviceOrientationEvent && !DeviceOrientationEvent.requestPermission) listenSensor();
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function onMotion(e) {
+  const a = e.acceleration;
+  if (!a || a.x === null) return;
+  // iOS reports acceleration with the opposite sign to the spec
+  const sign = isIOS ? -1 : 1;
+  const v = toScreen(a.x * sign, a.y * sign);
+  if (Math.hypot(v.x, v.y) > 1.5) { shake = v; started = true; }
+}
+async function setMotion(on) {
+  if (on) {
+    try {
+      // iOS only allows these from a tap
+      for (const E of [window.DeviceOrientationEvent, window.DeviceMotionEvent]) {
+        if (!E) throw new Error('unsupported');
+        if (E.requestPermission && await E.requestPermission() !== 'granted') throw new Error('denied');
+      }
+    } catch {
+      alert('Motion sensors are not available, or access was not allowed.');
+      return;
+    }
+  }
+  motion = on;
+  $('motion').setAttribute('aria-pressed', on);
+  const method = on ? 'addEventListener' : 'removeEventListener';
+  window[method]('deviceorientation', onOrientation);
+  window[method]('devicemotion', onMotion);
+  if (!on) { gravity = {x: 0, y: 1}; shake = {x: 0, y: 0}; }
+  // keep the page from rotating while you turn the phone (works in fullscreen on Android)
+  try {
+    if (on) screen.orientation.lock(screen.orientation.type).catch(() => {});
+    else screen.orientation.unlock();
+  } catch {}
+}
+$('motion').onclick = () => setMotion(!motion);
 
 // iPhone Safari has no page fullscreen; there, adding to the Home Screen does the same job.
 const root = document.documentElement;
@@ -210,9 +249,13 @@ function step(dt) {
   clock += dt;
   if (started && !won) time += dt;
   power = power.map(p => p * Math.exp(-WATER.decay * dt));
-  const target = Math.max(-1, Math.min(1, tiltKeys[1] - tiltKeys[0] + sensorTilt));
+  const target = Math.max(-1, Math.min(1, tiltKeys[1] - tiltKeys[0]));
   tilt += (target - tilt) * Math.min(1, 6 * dt);
   const stir = Math.max(power[0], power[1]);
+
+  // jolts fade quickly; water and rings lag behind the case, so they move the other way
+  const jx = -shake.x * 45, jy = -shake.y * 45;
+  shake = {x: shake.x * Math.exp(-10 * dt), y: shake.y * Math.exp(-10 * dt)};
 
   for (const r of rings) {
     const [fx, fy] = flow(r.x, r.y);
@@ -221,12 +264,12 @@ function step(dt) {
     if (r.peg < 0) {
       // the tank floor slopes down to the jets, so resting rings slide back within reach
       const slope = r.y > FLOOR - 4 ? (r.x < W / 2 ? -WATER.slope : WATER.slope) : wob;
-      r.vx += (fx + tilt * 75 + slope - r.vx) * k;
-      r.vy += (fy + WATER.sink - r.vy) * k;
+      r.vx += (fx + tilt * 75 + gravity.x * WATER.sink * 1.6 + slope - r.vx) * k + jx * dt * 8;
+      r.vy += (fy + WATER.sink * gravity.y - r.vy) * k + jy * dt * 8;
       r.spin += (Math.abs(r.vx) + Math.abs(r.vy)) * dt * .025;
     } else {
       // threaded: the peg holds it sideways, water can still lift it
-      r.vy += (fy * .4 + 55 * (1 - Math.abs(tilt) * .5) - r.vy) * k;
+      r.vy += (fy * .4 + 55 * gravity.y * (1 - Math.abs(tilt) * .5) - r.vy) * k + jy * dt * 3;
       r.vx = 0;
       r.x += (PEGS[r.peg] - r.x) * Math.min(1, 14 * dt);
     }
@@ -237,7 +280,7 @@ function step(dt) {
     if (r.x < R) { r.x = R; r.vx = Math.abs(r.vx) * .3; }
     if (r.x > W - R) { r.x = W - R; r.vx = -Math.abs(r.vx) * .3; }
     if (r.y < R) { r.y = R; r.vy = Math.abs(r.vy) * .2; }
-    if (r.y > FLOOR) { r.y = FLOOR; r.vy = 0; r.vx *= Math.exp(-5 * dt); }
+    if (r.y > FLOOR) { r.y = FLOOR; r.vy = Math.min(0, r.vy); r.vx *= Math.exp(-5 * dt); }
 
     if (r.peg >= 0) {
       if (r.y < TIP - 8) r.peg = -1;               // washed off the top
